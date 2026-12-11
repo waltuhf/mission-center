@@ -1,0 +1,69 @@
+name: Build Mission Center (.deb for Debian 13)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Mission Center Git tag (e.g. v1.0.2)"
+        required: true
+        default: "v1.0.2"
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+
+    steps:
+      - name: Install Debian 13 build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl desktop-file-utils \
+            dpkg-dev gettext git libadwaita-1-dev libdbus-1-dev libdrm-dev \
+            libgbm-dev libudev-dev meson ninja-build pkg-config \
+            protobuf-compiler python3-gi python3-pip
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Clone and build Mission Center
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          git clone --branch "$TAG" --recursive https://gitlab.com/mission-center-devs/mission-center.git src
+          cd src
+          meson setup _build --prefix=/usr -Dbuildtype=release
+          ninja -C _build
+          DESTDIR="$PWD/../pkgroot" ninja -C _build install
+
+      - name: Package as .deb
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          VERSION="${TAG#v}-1"
+          ARCH="$(dpkg --print-architecture)"
+          mkdir -p pkgroot/DEBIAN
+          chmod 755 pkgroot/DEBIAN
+
+          cat > pkgroot/DEBIAN/control <<EOF
+          Package: mission-center
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: ${ARCH}
+          Depends: libadwaita-1-0, libgtk-4-1, libdbus-1-3, libdrm2, libgbm1, libudev1
+          Recommends: dmidecode
+          Maintainer: GitHub Actions Build <noreply@github.com>
+          Description: Monitor system resource usage (CPU, Memory, Disk, Network, GPU)
+          EOF
+
+          dpkg-deb --build --root-owner-group pkgroot "mission-center_${VERSION}_${ARCH}_debian13.deb"
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mission-center-debian13-deb
+          path: mission-center_*_debian13.deb
